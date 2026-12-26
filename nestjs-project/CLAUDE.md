@@ -13,6 +13,10 @@ docker compose ps   # all services must show status "running"
 Then verify each infrastructure service is actually ready to accept connections — not just running:
 
 - **PostgreSQL:** `docker compose exec db pg_isready -U streamtube` — expect `accepting connections`
+- **MinIO / Redis:** `docker compose ps` must show `minio` and `redis` as `(healthy)` (Compose healthchecks: MinIO `/minio/health/live`, `redis-cli ping`)
+- **Video worker:** `docker compose logs video-worker` — expect `Video worker started — consuming "video-processing"`
+
+The `video-worker` service is infrastructure (it is the queue consumer, not the HTTP server) and starts with `docker compose up -d`. It needs `node_modules` installed (`docker compose exec nestjs-api npm install`) and the migrations applied; it restarts automatically (`restart: unless-stopped`) until both are in place.
 
 Only start the NestJS dev server (`npm run start:dev`) when the user **explicitly** asks to run the application — never as part of "start the environment".
 
@@ -32,8 +36,12 @@ docker compose exec nestjs-api npm run start:dev
 ```
 
 Services:
-- `nestjs-api` — NestJS API, port `3000`
+- `nestjs-api` — NestJS API, port `3000` (image `Dockerfile.dev`, includes `ffmpeg`/`ffprobe`)
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `mailpit` — SMTP `1025`, Web UI `8025`
+- `minio` — S3-compatible object storage (`cgr.dev/chainguard/minio`), API `9000`, console `9001`, credentials `S3_ACCESS_KEY`/`S3_SECRET_KEY`, private bucket `streamtube-videos` (created at boot by `StorageService`)
+- `redis` — Redis 7 (AOF on), port `6379`, BullMQ broker
+- `video-worker` — same image/code as the API, runs `npm run start:worker` (`src/worker.ts`); consumes the `video-processing` queue. Scale with `docker compose up -d --scale video-worker=N`
 
 All verification and teardown commands run on the **host machine**:
 
@@ -63,10 +71,13 @@ npm run start:dev                        # Dev server with hot-reload
 npm run build                            # Compile to dist/
 npm run start:prod                       # Run compiled build
 
+npm run start:worker                     # Video worker (normally run by the `video-worker` service)
+npm run openapi:export                   # Regenerate openapi.json after endpoint/DTO changes
+
 npm test                                 # Unit tests
 npm run test:watch                       # Unit tests in watch mode
 npm run test:cov                         # Coverage report
-npm run test:e2e                         # End-to-end tests (always with --runInBand)
+npm run test:e2e                         # End-to-end tests (script already passes --runInBand)
 
 npx tsc --noEmit                         # Type-check (required before declaring a task done)
 npm run lint                             # ESLint with auto-fix
@@ -92,6 +103,13 @@ docker compose exec nestjs-api npm run test:e2e   # already configured
 ```
 
 Parallel execution causes FK violations, deadlocks, and cross-suite contamination because suites truncate or seed shared tables concurrently.
+
+Phase 03 tests use the real infrastructure, never mocks of it:
+
+- Storage/queue/FFmpeg integration specs need the `minio` and `redis` services and the `ffmpeg` binary of the `nestjs-api` image. Sample videos are generated on the fly (`src/test/sample-video.ts`) — no binary fixtures in git.
+- `src/videos/videos.service.integration-spec.ts` registers BullMQ with a random `prefix`, so the running `video-worker` does not consume its jobs.
+- `test/videos-processing.e2e-spec.ts` drives the full flow and **waits for the real `video-worker` container** to set `ready`/`failed` — it fails with an explicit message if the worker is not running.
+- `cleanAllTables` (`src/test/create-test-data-source.ts`) deletes `videos` first (FK to `channels`).
 
 During active development, run only the tests related to the file being changed (`npm test -- path/to/file.spec.ts`). Before declaring a task done, run the full suite — see the global `CLAUDE.md` → "Definition of Done (Technical)".
 
@@ -148,6 +166,41 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 
 - Each domain feature gets its own module (e.g., `UsersModule`, `VideosModule`) registered in `AppModule`
 - Controllers handle HTTP routing; Services hold business logic; both are scoped to their module
+- Two entrypoints share the codebase: `src/main.ts` (HTTP API, `AppModule`) and `src/worker.ts` (video worker, `WorkerModule`, no HTTP server). Both build their TypeORM connection with `src/database/typeorm-options.ts`.
+
+## Videos, Storage and Queue (Phase 03)
+
+Plan: `docs/phases/phase-03-videos/phase-03-videos.md` · Decisions: `docs/decisions/technical-decisions-phase-03-videos.md` · Library notes: `docs/phases/phase-03-videos/library-refs.md`.
+
+| Path | Responsibility |
+|------|----------------|
+| `src/storage/` | `StorageModule`/`StorageService` — the only place that talks to the AWS SDK (S3/MinIO): bucket bootstrap, presigned multipart upload, ranged reads, thumbnail put, presigned GET for the worker. Keys in `storage.keys.ts` (`videos/{id}/source`, `videos/{id}/thumbnail.jpg`). SDK errors are mapped to `storage.exceptions.ts`. |
+| `src/queue/queue.module.ts` | `BullModule.forRootAsync` connection to `redis` (shared by API and worker). |
+| `src/videos/` | `VideosModule` (API side, **producer only**): `VideosController`, `VideosService`, `Video` entity, DTOs, domain exceptions (`videos.exceptions.ts`), slug generator, Range parser (`byte-range.util.ts`). |
+| `src/videos/processing/` | `VideoProcessingModule` (worker side, **consumer**): `VideoProcessor` (`@Processor('video-processing')`), `VideoProcessingService`, `FfmpegService` (ffprobe/ffmpeg via `execFile`). Imported only by `WorkerModule`. |
+| `src/database/migrations/1798295789706-CreateVideos.ts` | `videos` table + `videos_status_enum`, FK `channel_id → channels.id ON DELETE CASCADE`. |
+
+Endpoints:
+
+| Method & path | Auth | Result |
+|---------------|------|--------|
+| `POST /videos` | Bearer | 201 — draft + presigned part URLs (`{ video, upload: { upload_id, part_size_bytes, part_count, expires_at, parts[] } }`) |
+| `POST /videos/:id/upload-completion` | Bearer, channel owner | 202 — `processing`, job enqueued |
+| `GET /videos/:slug` | Public | 200 — video, status, `url`, `stream_url`, `download_url`, `thumbnail_url` |
+| `GET /videos/:slug/stream` | Public | 206 with `Range`, 200 without; 416 unsatisfiable |
+| `GET /videos/:slug/download` | Public | 200 attachment |
+| `GET /videos/:slug/thumbnail` | Public | 200 `image/jpeg` |
+
+Read endpoints are `@Public()` + `@SkipThrottle()` (seeking issues many Range requests); bytes are served only when `status = ready` (409 `VIDEO_NOT_READY` otherwise). Upload endpoints keep the global throttler.
+
+Rules that keep this working:
+
+- **Never** accept video bytes in the API — uploads go client → storage through presigned URLs.
+- **Never** register `VideoProcessor` in `VideosModule`/`AppModule`; the API must not consume the queue.
+- The `process-video` job (`{ videoId }`, `jobId = videoId`, 3 attempts, exponential backoff 5s) is enqueued **inside** the transaction that moves `draft → processing`. The worker is idempotent: it skips `ready`/`failed`, retries while the row is still `draft`, and writes terminal states with conditional updates (`WHERE status = 'processing'`).
+- Permanent processing errors extend `PermanentProcessingError` → `UnrecoverableError` (no retry). `processing_error` must never contain presigned URLs (`describeFfmpegError`).
+- Hosts: `S3_ENDPOINT=http://minio:9000` (server side) and `S3_PUBLIC_ENDPOINT` (host signed into URLs returned to clients; `http://minio:9000` in Compose, the public S3/CDN host in production). Host-side tools in dev must resolve `minio` to the published port (e.g. `curl --resolve minio:9000:127.0.0.1 "<url>"`).
+- Env keys (validated in `src/config/env.validation.ts`, documented in `.env.example`): `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`, `REDIS_HOST`, `REDIS_PORT`, `VIDEO_MAX_SIZE_BYTES` (10 GiB), `VIDEO_UPLOAD_PART_SIZE_BYTES` (100 MiB, min 5 MiB), `VIDEO_UPLOAD_URL_EXPIRATION_SECONDS` (6h), `VIDEO_PROCESSING_ATTEMPTS` (3).
 
 ## Code Conventions
 

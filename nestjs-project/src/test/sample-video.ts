@@ -11,8 +11,11 @@ export interface SampleVideoOptions {
   durationSeconds?: number;
   width?: number;
   height?: number;
-  /** Video bitrate, e.g. '8M' to produce a file larger than one 5 MiB part. */
-  videoBitrate?: string;
+  /**
+   * Adds per-frame random noise encoded at high quality, so the file is
+   * barely compressible — used to produce samples larger than one 5 MiB part.
+   */
+  highEntropy?: boolean;
 }
 
 /**
@@ -26,20 +29,11 @@ export async function generateSampleVideo(
     durationSeconds = 3,
     width = 320,
     height = 240,
-    videoBitrate,
+    highEntropy = false,
   } = options;
   const output = join(tmpdir(), `sample-${randomUUID()}.mp4`);
-  const bitrateArgs = videoBitrate
-    ? [
-        '-b:v',
-        videoBitrate,
-        '-minrate',
-        videoBitrate,
-        '-maxrate',
-        videoBitrate,
-        '-bufsize',
-        videoBitrate,
-      ]
+  const entropyArgs = highEntropy
+    ? ['-vf', 'noise=alls=100:allf=t+u', '-qp', '12']
     : [];
   await execFileAsync('ffmpeg', [
     '-v',
@@ -52,11 +46,11 @@ export async function generateSampleVideo(
     'lavfi',
     '-i',
     `sine=frequency=440:duration=${durationSeconds}`,
+    ...entropyArgs,
     '-c:v',
     'libx264',
     '-pix_fmt',
     'yuv420p',
-    ...bitrateArgs,
     '-c:a',
     'aac',
     '-shortest',

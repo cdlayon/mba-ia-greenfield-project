@@ -6,7 +6,10 @@ import {
   VideoNotYetProcessableError,
 } from './video-processing.errors';
 import { VideoProcessingService } from './video-processing.service';
-import { thumbnailOffsetSeconds } from './video-processing.service';
+import {
+  describeFfmpegError,
+  thumbnailOffsetSeconds,
+} from './video-processing.service';
 import { VideoProcessor } from './video.processor';
 
 function makeJob(
@@ -78,6 +81,25 @@ describe('VideoProcessor', () => {
       'video-1',
       'Invalid video file: no video stream found',
     );
+  });
+});
+
+describe('describeFfmpegError', () => {
+  it('should keep the ffmpeg diagnostic but never the presigned URL', () => {
+    const err = Object.assign(
+      new Error(
+        'Command failed: ffprobe http://minio:9000/x?X-Amz-Signature=secret',
+      ),
+      {
+        stderr:
+          'http://minio:9000/b/k?X-Amz-Signature=secret: Invalid data found when processing input\n',
+      },
+    );
+
+    const text = describeFfmpegError(err);
+
+    expect(text).toBe('<source>: Invalid data found when processing input');
+    expect(text).not.toContain('Signature');
   });
 });
 

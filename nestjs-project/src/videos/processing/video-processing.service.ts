@@ -20,6 +20,22 @@ const PROCESSING_ERROR_MAX_LENGTH = 1000;
 
 export type ProcessingOutcome = 'processed' | 'skipped';
 
+/**
+ * FFmpeg's own diagnostic (stderr) without any URL: the input is a presigned
+ * URL whose signature must not leak into `videos.processing_error` or logs.
+ */
+export function describeFfmpegError(err: unknown): string {
+  const stderr =
+    typeof err === 'object' && err !== null && 'stderr' in err
+      ? String((err as { stderr: unknown }).stderr)
+      : '';
+  const raw =
+    stderr.trim() || (err instanceof Error ? err.message : String(err));
+  const lastLine = raw.split('\n').filter(Boolean).pop() ?? 'unknown error';
+  // Lazy match up to ": " (ffmpeg's "<input>: <message>" format), whitespace or end.
+  return lastLine.replace(/https?:\/\/\S+?(?=:\s|\s|$)/g, '<source>');
+}
+
 /** Frame at 10% of the duration, capped at 10s (phase-03-videos/TD-05). */
 export function thumbnailOffsetSeconds(durationSeconds: number | null): number {
   if (!durationSeconds || durationSeconds <= 0) return 0;
@@ -102,9 +118,8 @@ export class VideoProcessingService {
     try {
       probe = await this.ffmpegService.probe(sourceUrl);
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
       throw new InvalidVideoFileError(
-        `ffprobe could not read the file (${detail})`,
+        `ffprobe could not read the file (${describeFfmpegError(err)})`,
       );
     }
     if (!probe.hasVideoStream) {

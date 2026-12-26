@@ -95,7 +95,9 @@ describe('Videos (e2e)', () => {
       expect(res.body.video.slug).toMatch(/^[A-Za-z0-9_-]{11}$/);
       expect(res.body.video.url).toContain(`/videos/${res.body.video.slug}`);
       expect(res.body.upload.part_count).toBe(1);
-      expect(new URL(res.body.upload.parts[0].url).host).toBe('minio:9000');
+      expect(
+        new URL((res.body as UploadSession).upload.parts[0].url).host,
+      ).toBe('minio:9000');
 
       const row = await dataSource
         .getRepository(Video)
@@ -172,8 +174,8 @@ describe('Videos (e2e)', () => {
         .expect(201);
       const parts = await uploadFileInParts(
         file,
-        started.body.upload.part_size_bytes,
-        started.body.upload.parts,
+        (started.body as UploadSession).upload.part_size_bytes,
+        (started.body as UploadSession).upload.parts,
       );
       return { videoId: started.body.video.id as string, parts };
     }
@@ -447,6 +449,14 @@ describe('Videos (e2e)', () => {
     });
   });
 });
+
+/** Shape of the POST /videos response used by the upload client. */
+interface UploadSession {
+  upload: {
+    part_size_bytes: number;
+    parts: { part_number: number; url: string }[];
+  };
+}
 
 /** Collects a binary response body into a Buffer (superagent parser signature). */
 function binaryParser(
