@@ -20,7 +20,7 @@ import {
   cleanAllTables,
   createTestDataSource,
 } from '../test/create-test-data-source';
-import { putPresignedPart } from '../test/upload-client';
+import { putPresignedPart, uploadFileInParts } from '../test/upload-client';
 import { User } from '../users/entities/user.entity';
 import { Video } from './entities/video.entity';
 import { VIDEO_PROCESSING_QUEUE } from './videos.constants';
@@ -109,6 +109,50 @@ describe('VideosService (integration: DB + MinIO + Redis)', () => {
       ).resolves.toMatch(/^".+"$/);
 
       await storage.abortMultipartUpload(row.storage_key, row.upload_id!);
+    });
+
+    it('should complete a real multipart upload, set processing and enqueue exactly one job', async () => {
+      const { user } = await createChannelOwner(dataSource);
+      const file = randomBytes(5 * MiB + 1234); // forces 2 parts at 5 MiB
+      const partSize = 5 * MiB;
+      const started = await service.initiateUpload(user.id, {
+        title: 'Two parts',
+        filename: 'two.mp4',
+        content_type: 'video/mp4',
+        size_bytes: file.length,
+      });
+      // The suite's video config uses 100 MiB parts; re-sign for 2 parts of 5 MiB.
+      const urls = await storage.presignUploadParts(
+        `videos/${started.video.id}/source`,
+        started.upload.upload_id,
+        2,
+        600,
+      );
+      const parts = await uploadFileInParts(
+        file,
+        partSize,
+        urls.map((u) => ({ part_number: u.partNumber, url: u.url })),
+      );
+
+      const result = await service.completeUpload(user.id, started.video.id, {
+        parts,
+      });
+
+      expect(result.status).toBe(VideoStatus.PROCESSING);
+      const row = await dataSource
+        .getRepository(Video)
+        .findOneByOrFail({ id: started.video.id });
+      expect(row.status).toBe(VideoStatus.PROCESSING);
+      expect(row.size_bytes).toBe(file.length);
+      expect(row.upload_id).toBeNull();
+
+      const job = await queue.getJob(started.video.id);
+      expect(job?.name).toBe('process-video');
+      expect(job?.data).toEqual({ videoId: started.video.id });
+      expect(job?.opts.attempts).toBe(3);
+      await expect(queue.count()).resolves.toBe(1);
+
+      await storage.deleteObject(row.storage_key);
     });
 
     it('should give two uploads different slugs', async () => {

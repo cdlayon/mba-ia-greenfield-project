@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -10,6 +11,7 @@ import { DomainExceptionFilter } from '../src/common/filters/domain-exception.fi
 import { ValidationExceptionFilter } from '../src/common/filters/validation-exception.filter';
 import { createChannelOwner } from '../src/test/channel-owner';
 import { cleanAllTables } from '../src/test/create-test-data-source';
+import { uploadFileInParts } from '../src/test/upload-client';
 import { Video } from '../src/videos/entities/video.entity';
 import { VideoStatus } from '../src/videos/video-status.enum';
 
@@ -145,7 +147,8 @@ describe('Videos (e2e)', () => {
 
     it('should return 400 when the title is missing', async () => {
       const { token } = await ownerToken();
-      const { title: _title, ...withoutTitle } = validBody;
+      const withoutTitle: Partial<typeof validBody> = { ...validBody };
+      delete withoutTitle.title;
 
       const res = await request(app.getHttpServer())
         .post('/videos')
@@ -154,6 +157,115 @@ describe('Videos (e2e)', () => {
         .expect(400);
 
       expect(res.body.error).toBe('VALIDATION_ERROR');
+    });
+  });
+
+  describe('POST /videos/:id/upload-completion', () => {
+    async function startAndUpload(token: string, file: Buffer) {
+      const started = await request(app.getHttpServer())
+        .post('/videos')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ ...validBody, size_bytes: file.length })
+        .expect(201);
+      const parts = await uploadFileInParts(
+        file,
+        started.body.upload.part_size_bytes,
+        started.body.upload.parts,
+      );
+      return { videoId: started.body.video.id as string, parts };
+    }
+
+    it('should return 202 and move the video to processing', async () => {
+      const { token } = await ownerToken();
+      const { videoId, parts } = await startAndUpload(token, randomBytes(4096));
+
+      const res = await request(app.getHttpServer())
+        .post(`/videos/${videoId}/upload-completion`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ parts })
+        .expect(202);
+
+      expect(res.body.status).toBe('processing');
+      expect(res.body.size_bytes).toBe(4096);
+    });
+
+    it("should return 403 when completing another user's video", async () => {
+      const owner = await ownerToken();
+      const intruder = await ownerToken();
+      const { videoId, parts } = await startAndUpload(
+        owner.token,
+        randomBytes(1024),
+      );
+
+      const res = await request(app.getHttpServer())
+        .post(`/videos/${videoId}/upload-completion`)
+        .set('Authorization', `Bearer ${intruder.token}`)
+        .send({ parts })
+        .expect(403);
+
+      expect(res.body.error).toBe('VIDEO_ACCESS_DENIED');
+    });
+
+    it('should return 404 for an unknown video id', async () => {
+      const { token } = await ownerToken();
+
+      const res = await request(app.getHttpServer())
+        .post(`/videos/${randomUUID()}/upload-completion`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ parts: [{ part_number: 1, etag: '"x"' }] })
+        .expect(404);
+
+      expect(res.body.error).toBe('VIDEO_NOT_FOUND');
+    });
+
+    it('should return 409 when the upload was already completed', async () => {
+      const { token } = await ownerToken();
+      const { videoId, parts } = await startAndUpload(token, randomBytes(1024));
+      await request(app.getHttpServer())
+        .post(`/videos/${videoId}/upload-completion`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ parts })
+        .expect(202);
+
+      const res = await request(app.getHttpServer())
+        .post(`/videos/${videoId}/upload-completion`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ parts })
+        .expect(409);
+
+      expect(res.body.error).toBe('INVALID_VIDEO_STATUS');
+    });
+
+    it('should return 400 INVALID_UPLOAD_PARTS for a wrong ETag', async () => {
+      const { token } = await ownerToken();
+      const { videoId } = await startAndUpload(token, randomBytes(1024));
+
+      const res = await request(app.getHttpServer())
+        .post(`/videos/${videoId}/upload-completion`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          parts: [
+            { part_number: 1, etag: '"00000000000000000000000000000000"' },
+          ],
+        })
+        .expect(400);
+
+      expect(res.body.error).toBe('INVALID_UPLOAD_PARTS');
+    });
+
+    it('should return 400 for a malformed id or empty parts list', async () => {
+      const { token } = await ownerToken();
+
+      await request(app.getHttpServer())
+        .post('/videos/not-a-uuid/upload-completion')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ parts: [{ part_number: 1, etag: '"x"' }] })
+        .expect(400);
+      await request(app.getHttpServer())
+        .post(`/videos/${randomUUID()}/upload-completion`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ parts: [] })
+        .expect(400);
     });
   });
 });
