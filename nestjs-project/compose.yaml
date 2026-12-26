@@ -60,6 +60,25 @@ services:
       timeout: 5s
       retries: 10
 
+  # Video worker (FFmpeg) — consumes the "video-processing" queue (phase-03-videos/TD-04).
+  # Same image and code as the API, different entrypoint (src/worker.ts); no HTTP port.
+  # Scale with: docker compose up -d --scale video-worker=N
+  video-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: ["npm", "run", "start:worker"]
+    volumes:
+      - .:/home/node/app
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
   # Message queue broker for BullMQ (phase-03-videos/TD-01)
   redis:
     image: redis:7-alpine
