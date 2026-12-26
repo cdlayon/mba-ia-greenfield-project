@@ -5,6 +5,8 @@
 
 Environment: all commands ran inside the Compose stack on the Linux test server (`docker compose exec nestjs-api …`), with `db`, `mailpit`, `minio`, `redis` and `video-worker` up. Branch `feature/phase-03-videos` (from `dev`).
 
+10 GiB acceptance run (2026-12-26, opt-in `test/videos-10gb.e2e-spec.ts`, `RUN_10GB_TEST=1`): exactly 10,737,418,240 bytes uploaded as 103 presigned parts (100 MiB) straight to MinIO in 93.8 s, completed, processed by the real `video-worker` (`ready`, duration ≈ 3 s from the MP4 header), a `Range` read at the 5 GiB offset returned `206`, and the full download (85.6 s, streamed through the API range proxy) matched the upload SHA-256. Test process RSS stayed at 466 MiB (parts are generated in memory; no 10 GiB buffer). First attempt failed with HTTP 503 only because two runs were started concurrently and filled the disk (MinIO "Storage resources are insufficient"); a `flock` guard now prevents concurrent runs.
+
 Final Definition of Done (2026-12-26): `npm test -- --runInBand` **220/220** (33 suites, run twice on the same DB), `npm run test:e2e` **76/76** (5 suites, real `video-worker`), `npx tsc --noEmit` exit 0, `npm run lint` 0 errors (40 pre-existing warnings), `npm run build` emits `dist/main.js` and `dist/worker.js`.
 
 ### SI-03.1 — Baseline Definition-of-Done Fixes
@@ -49,5 +51,5 @@ Final Definition of Done (2026-12-26): `npm test -- --runInBand` **220/220** (33
 
 ### SI-03.9 — End-to-end Flow, OpenAPI Export and Documentation
 - **Status:** completed
-- **Tests:** 2/2 e2e (videos-processing.e2e-spec.ts — full multi-part flow processed by the real worker → `ready` with duration/metadata/thumbnail → 206 → byte-exact download; corrupt file → `failed`, no retry, no URL leak), 10/10 openapi-export.integration-spec.ts (new: `/videos` paths and security)
+- **Tests:** 1/1 opt-in e2e (videos-10gb.e2e-spec.ts — exactly 10 GiB end to end, see top of this file), 2/2 e2e (videos-processing.e2e-spec.ts — full multi-part flow processed by the real worker → `ready` with duration/metadata/thumbnail → 206 → byte-exact download; corrupt file → `failed`, no retry, no URL leak), 10/10 openapi-export.integration-spec.ts (new: `/videos` paths and security)
 - **Observations:** `test:e2e` did not pass `--runInBand` although `nestjs-project/CLAUDE.md` stated it was "already configured"; with five e2e suites cleaning the same tables this is required — script fixed to match the documentation. Sample for the multi-part path uses lavfi `testsrc` + per-frame noise (`highEntropy`) to exceed one 5 MiB part; plain `-b:v` had no effect on an easily compressible source. `openapi.json` regenerated. Root `CLAUDE.md`, `nestjs-project/CLAUDE.md` and `docs/diagrams/software-arch.mermaid` (queue: BullMQ on Redis) updated.
