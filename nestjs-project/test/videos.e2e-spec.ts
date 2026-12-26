@@ -9,6 +9,7 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { DomainExceptionFilter } from '../src/common/filters/domain-exception.filter';
 import { ValidationExceptionFilter } from '../src/common/filters/validation-exception.filter';
+import { StorageService } from '../src/storage/storage.service';
 import { createChannelOwner } from '../src/test/channel-owner';
 import { cleanAllTables } from '../src/test/create-test-data-source';
 import { uploadFileInParts } from '../src/test/upload-client';
@@ -22,6 +23,7 @@ describe('Videos (e2e)', () => {
   let dataSource: DataSource;
   let jwtService: JwtService;
   let throttlerStorage: ThrottlerStorageService;
+  let storage: StorageService;
 
   async function ownerToken(): Promise<{ token: string; channelId: string }> {
     const { user, channel } = await createChannelOwner(dataSource);
@@ -62,6 +64,7 @@ describe('Videos (e2e)', () => {
     jwtService = moduleFixture.get(JwtService);
     throttlerStorage =
       moduleFixture.get<ThrottlerStorageService>(ThrottlerStorage);
+    storage = moduleFixture.get(StorageService);
   });
 
   afterAll(async () => {
@@ -268,4 +271,189 @@ describe('Videos (e2e)', () => {
         .expect(400);
     });
   });
+
+  describe('public read, stream, download and thumbnail', () => {
+    let source: Buffer;
+    let thumbnail: Buffer;
+
+    async function seedVideo(status: VideoStatus): Promise<Video> {
+      const { channel } = await createChannelOwner(dataSource);
+      const id = randomUUID();
+      const video = dataSource.getRepository(Video).create({
+        id,
+        channel_id: channel.id,
+        title: 'Seeded',
+        slug: randomBytes(8).toString('base64url'),
+        status,
+        original_filename: 'my clip.mp4',
+        content_type: 'video/mp4',
+        size_bytes: source.length,
+        storage_key: `videos/${id}/source`,
+        thumbnail_key:
+          status === VideoStatus.READY ? `videos/${id}/thumbnail.jpg` : null,
+        duration_seconds: status === VideoStatus.READY ? 3 : null,
+      });
+      await storage.putObject(video.storage_key, source, 'video/mp4');
+      if (video.thumbnail_key) {
+        await storage.putObject(video.thumbnail_key, thumbnail, 'image/jpeg');
+      }
+      return dataSource.getRepository(Video).save(video);
+    }
+
+    beforeAll(() => {
+      source = randomBytes(64 * 1024);
+      thumbnail = Buffer.concat([
+        Buffer.from('ffd8ffe0', 'hex'),
+        randomBytes(512),
+      ]);
+    });
+
+    it('should read a video anonymously by its unique URL', async () => {
+      const video = await seedVideo(VideoStatus.READY);
+
+      const res = await request(app.getHttpServer())
+        .get(`/videos/${video.slug}`)
+        .expect(200);
+
+      expect(res.body).toMatchObject({
+        id: video.id,
+        slug: video.slug,
+        status: 'ready',
+        duration_seconds: 3,
+      });
+      expect(res.body.stream_url).toMatch(
+        new RegExp(`/videos/${video.slug}/stream$`),
+      );
+      expect(res.body.thumbnail_url).toMatch(
+        new RegExp(`/videos/${video.slug}/thumbnail$`),
+      );
+      expect(res.body).not.toHaveProperty('storage_key');
+      expect(res.body).not.toHaveProperty('upload_id');
+    });
+
+    it('should return 404 for an unknown slug', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/videos/doesNotExis')
+        .expect(404);
+
+      expect(res.body.error).toBe('VIDEO_NOT_FOUND');
+    });
+
+    it('should stream a byte range with 206 Partial Content', async () => {
+      const video = await seedVideo(VideoStatus.READY);
+
+      const res = await request(app.getHttpServer())
+        .get(`/videos/${video.slug}/stream`)
+        .set('Range', 'bytes=0-99')
+        .buffer(true)
+        .parse(binaryParser)
+        .expect(206);
+
+      expect(res.headers['content-range']).toBe(`bytes 0-99/${source.length}`);
+      expect(res.headers['accept-ranges']).toBe('bytes');
+      expect(res.headers['content-type']).toContain('video/mp4');
+      expect(res.headers['content-length']).toBe('100');
+      expect((res.body as Buffer).equals(source.subarray(0, 100))).toBe(true);
+    });
+
+    it('should serve a seek in the middle of the file', async () => {
+      const video = await seedVideo(VideoStatus.READY);
+
+      const res = await request(app.getHttpServer())
+        .get(`/videos/${video.slug}/stream`)
+        .set('Range', 'bytes=32768-')
+        .buffer(true)
+        .parse(binaryParser)
+        .expect(206);
+
+      expect(res.headers['content-range']).toBe(
+        `bytes 32768-${source.length - 1}/${source.length}`,
+      );
+      expect((res.body as Buffer).equals(source.subarray(32768))).toBe(true);
+    });
+
+    it('should stream the whole file with 200 when no Range is sent', async () => {
+      const video = await seedVideo(VideoStatus.READY);
+
+      const res = await request(app.getHttpServer())
+        .get(`/videos/${video.slug}/stream`)
+        .buffer(true)
+        .parse(binaryParser)
+        .expect(200);
+
+      expect(res.headers['accept-ranges']).toBe('bytes');
+      expect((res.body as Buffer).equals(source)).toBe(true);
+    });
+
+    it('should return 416 for a range beyond the end of the file', async () => {
+      const video = await seedVideo(VideoStatus.READY);
+
+      const res = await request(app.getHttpServer())
+        .get(`/videos/${video.slug}/stream`)
+        .set('Range', `bytes=${source.length}-`)
+        .expect(416);
+
+      expect(res.body.error).toBe('RANGE_NOT_SATISFIABLE');
+    });
+
+    it('should download the original file as an attachment', async () => {
+      const video = await seedVideo(VideoStatus.READY);
+
+      const res = await request(app.getHttpServer())
+        .get(`/videos/${video.slug}/download`)
+        .buffer(true)
+        .parse(binaryParser)
+        .expect(200);
+
+      expect(res.headers['content-disposition']).toBe(
+        'attachment; filename="my%20clip.mp4"',
+      );
+      expect((res.body as Buffer).equals(source)).toBe(true);
+    });
+
+    it('should serve the thumbnail as image/jpeg', async () => {
+      const video = await seedVideo(VideoStatus.READY);
+
+      const res = await request(app.getHttpServer())
+        .get(`/videos/${video.slug}/thumbnail`)
+        .buffer(true)
+        .parse(binaryParser)
+        .expect(200);
+
+      expect(res.headers['content-type']).toContain('image/jpeg');
+      expect((res.body as Buffer).equals(thumbnail)).toBe(true);
+    });
+
+    it('should return 409 VIDEO_NOT_READY while the video is processing', async () => {
+      const video = await seedVideo(VideoStatus.PROCESSING);
+
+      for (const path of ['stream', 'download', 'thumbnail']) {
+        const res = await request(app.getHttpServer())
+          .get(`/videos/${video.slug}/${path}`)
+          .expect(409);
+        expect(res.body.error).toBe('VIDEO_NOT_READY');
+      }
+    });
+
+    it('should not rate-limit read endpoints (players issue many range requests)', async () => {
+      const video = await seedVideo(VideoStatus.READY);
+
+      for (let i = 0; i < 15; i++) {
+        await request(app.getHttpServer())
+          .get(`/videos/${video.slug}/stream`)
+          .set('Range', `bytes=${i}-${i}`)
+          .expect(206);
+      }
+    });
+  });
 });
+
+/** Collects a binary response body into a Buffer (superagent parser signature). */
+function binaryParser(
+  res: any,
+  callback: (err: Error | null, body: any) => void,
+): void {
+  const chunks: Buffer[] = [];
+  res.on('data', (chunk: Buffer) => chunks.push(chunk));
+  res.on('end', () => callback(null, Buffer.concat(chunks)));
+}

@@ -1,4 +1,5 @@
 import { getQueueToken } from '@nestjs/bullmq';
+import { Readable } from 'node:stream';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError } from 'typeorm';
@@ -15,8 +16,10 @@ import {
   ChannelNotFoundException,
   InvalidUploadPartsException,
   InvalidVideoStatusException,
+  RangeNotSatisfiableException,
   VideoAccessDeniedException,
   VideoNotFoundException,
+  VideoNotReadyException,
   VideoTooLargeException,
 } from './videos.exceptions';
 import { VideosService } from './videos.service';
@@ -55,6 +58,7 @@ describe('VideosService', () => {
     completeMultipartUpload: jest.fn(),
     headObject: jest.fn(),
     deleteObject: jest.fn(),
+    getObject: jest.fn(),
   };
   const manager = { update: jest.fn() };
   const dataSource = {
@@ -307,13 +311,117 @@ describe('VideosService', () => {
       ).rejects.toThrow('redis down');
     });
 
-    it('should reject a concurrent completion that lost the conditional update', async () => {
+    it('should reject a concurrent completion that lost the conditional update (race)', async () => {
       manager.update.mockResolvedValue({ affected: 0 });
 
       await expect(
         service.completeUpload('user-1', 'video-1', completeDto),
       ).rejects.toBeInstanceOf(InvalidVideoStatusException);
       expect(queue.add).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('read, stream, download and thumbnail', () => {
+    const ready: Partial<Video> = {
+      id: 'video-1',
+      slug: 'abcdefghijk',
+      status: VideoStatus.READY,
+      storage_key: 'videos/video-1/source',
+      thumbnail_key: 'videos/video-1/thumbnail.jpg',
+      content_type: 'video/mp4',
+      original_filename: 'clip.mp4',
+      size_bytes: 1000,
+    };
+    const body = Readable.from([Buffer.from('x')]);
+
+    beforeEach(() => {
+      storageService.getObject.mockResolvedValue({
+        body,
+        contentLength: 100,
+        contentRange: 'bytes 0-99/1000',
+        contentType: 'video/mp4',
+      });
+    });
+
+    it('should return any status on read (uploader follows processing)', async () => {
+      videoRepository.findOne.mockResolvedValue({
+        ...ready,
+        status: VideoStatus.PROCESSING,
+      });
+
+      const result = await service.findBySlug('abcdefghijk');
+
+      expect(result.status).toBe(VideoStatus.PROCESSING);
+      expect(result.thumbnail_url).toBeNull();
+    });
+
+    it('should throw VideoNotFoundException for an unknown slug', async () => {
+      videoRepository.findOne.mockResolvedValue(null);
+
+      await expect(service.findBySlug('missing')).rejects.toBeInstanceOf(
+        VideoNotFoundException,
+      );
+    });
+
+    it('should forward a parsed byte range to storage', async () => {
+      videoRepository.findOne.mockResolvedValue(ready);
+
+      const content = await service.openStream('abcdefghijk', 'bytes=0-99');
+
+      expect(storageService.getObject).toHaveBeenCalledWith(
+        'videos/video-1/source',
+        { start: 0, end: 99 },
+      );
+      expect(content.contentRange).toBe('bytes 0-99/1000');
+    });
+
+    it('should stream the full object without a Range header', async () => {
+      videoRepository.findOne.mockResolvedValue(ready);
+
+      const content = await service.openStream('abcdefghijk', undefined);
+
+      expect(storageService.getObject).toHaveBeenCalledWith(
+        'videos/video-1/source',
+        undefined,
+      );
+      expect(content.contentRange).toBeUndefined();
+    });
+
+    it('should throw RangeNotSatisfiableException for a start beyond the size', async () => {
+      videoRepository.findOne.mockResolvedValue(ready);
+
+      await expect(
+        service.openStream('abcdefghijk', 'bytes=5000-'),
+      ).rejects.toBeInstanceOf(RangeNotSatisfiableException);
+      expect(storageService.getObject).not.toHaveBeenCalled();
+    });
+
+    it('should refuse to deliver bytes of a video that is not ready', async () => {
+      videoRepository.findOne.mockResolvedValue({
+        ...ready,
+        status: VideoStatus.PROCESSING,
+      });
+
+      await expect(
+        service.openStream('abcdefghijk', undefined),
+      ).rejects.toBeInstanceOf(VideoNotReadyException);
+      await expect(service.openDownload('abcdefghijk')).rejects.toBeInstanceOf(
+        VideoNotReadyException,
+      );
+      await expect(service.openThumbnail('abcdefghijk')).rejects.toBeInstanceOf(
+        VideoNotReadyException,
+      );
+    });
+
+    it('should open the thumbnail object', async () => {
+      videoRepository.findOne.mockResolvedValue(ready);
+
+      await service.openThumbnail('abcdefghijk');
+
+      expect(storageService.getObject).toHaveBeenCalledWith(
+        'videos/video-1/thumbnail.jpg',
+        undefined,
+      );
     });
   });
 });

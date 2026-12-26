@@ -8,7 +8,12 @@ import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { ChannelsService } from '../channels/channels.service';
 import appConfig from '../config/app.config';
 import videoConfig from '../config/video.config';
-import { InvalidMultipartUploadError } from '../storage/storage.exceptions';
+import type { Readable } from 'node:stream';
+import {
+  InvalidMultipartUploadError,
+  StorageObjectNotFoundError,
+  StorageRangeNotSatisfiableError,
+} from '../storage/storage.exceptions';
 import { videoSourceKey } from '../storage/storage.keys';
 import { StorageService } from '../storage/storage.service';
 import { CompleteUploadDto } from './dto/complete-upload.dto';
@@ -16,12 +21,18 @@ import { CreateVideoDto } from './dto/create-video.dto';
 import { InitiateUploadResponseDto } from './dto/initiate-upload-response.dto';
 import { VideoResponseDto } from './dto/video-response.dto';
 import { Video } from './entities/video.entity';
+import {
+  type ByteRange,
+  parseByteRange,
+  UNSATISFIABLE,
+} from './byte-range.util';
 import type { ProcessVideoJobData } from './video-processing.job';
 import { toVideoResponse } from './video-response.mapper';
 import { generateVideoSlug } from './video-slug.util';
 import {
   PROCESS_VIDEO_JOB,
   PROCESSING_BACKOFF_DELAY_MS,
+  THUMBNAIL_CONTENT_TYPE,
   VIDEO_PROCESSING_QUEUE,
   VIDEO_SLUG_MAX_ATTEMPTS,
 } from './videos.constants';
@@ -29,11 +40,23 @@ import {
   ChannelNotFoundException,
   InvalidUploadPartsException,
   InvalidVideoStatusException,
+  RangeNotSatisfiableException,
   VideoAccessDeniedException,
   VideoNotFoundException,
+  VideoNotReadyException,
   VideoTooLargeException,
 } from './videos.exceptions';
 import { VideoStatus } from './video-status.enum';
+
+/** Bytes to deliver plus the headers the HTTP layer needs. */
+export interface VideoContent {
+  stream: Readable;
+  contentType: string;
+  contentLength: number;
+  /** Set only for partial (206) responses, e.g. `bytes 0-99/12345`. */
+  contentRange: string | undefined;
+  filename: string;
+}
 
 const PG_UNIQUE_VIOLATION = '23505';
 
@@ -152,6 +175,77 @@ export class VideosService {
       id: video.id,
     });
     return toVideoResponse(updated, this.app.url);
+  }
+
+  /** Public read by unique URL id; any status, so uploaders can follow processing. */
+  async findBySlug(slug: string): Promise<VideoResponseDto> {
+    return toVideoResponse(await this.getBySlug(slug), this.app.url);
+  }
+
+  /**
+   * Streams the video through the API range proxy (TD-07): a single byte range
+   * yields a partial response; no/ignored Range yields the full object.
+   */
+  async openStream(
+    slug: string,
+    rangeHeader: string | undefined,
+  ): Promise<VideoContent> {
+    const video = await this.getReadyBySlug(slug);
+    const range = parseByteRange(rangeHeader, video.size_bytes);
+    if (range === UNSATISFIABLE) throw new RangeNotSatisfiableException();
+    return this.openObject(video, video.storage_key, range ?? undefined);
+  }
+
+  async openDownload(slug: string): Promise<VideoContent> {
+    const video = await this.getReadyBySlug(slug);
+    return this.openObject(video, video.storage_key);
+  }
+
+  async openThumbnail(slug: string): Promise<VideoContent> {
+    const video = await this.getReadyBySlug(slug);
+    if (!video.thumbnail_key) throw new VideoNotReadyException();
+    return this.openObject(video, video.thumbnail_key);
+  }
+
+  private async getBySlug(slug: string): Promise<Video> {
+    const video = await this.videoRepository.findOne({ where: { slug } });
+    if (!video) throw new VideoNotFoundException();
+    return video;
+  }
+
+  private async getReadyBySlug(slug: string): Promise<Video> {
+    const video = await this.getBySlug(slug);
+    if (video.status !== VideoStatus.READY) throw new VideoNotReadyException();
+    return video;
+  }
+
+  private async openObject(
+    video: Video,
+    key: string,
+    range?: ByteRange,
+  ): Promise<VideoContent> {
+    try {
+      const object = await this.storageService.getObject(key, range);
+      return {
+        stream: object.body,
+        contentType:
+          object.contentType ??
+          (key === video.storage_key
+            ? video.content_type
+            : THUMBNAIL_CONTENT_TYPE),
+        contentLength: object.contentLength,
+        contentRange: range ? object.contentRange : undefined,
+        filename: video.original_filename,
+      };
+    } catch (err) {
+      if (err instanceof StorageRangeNotSatisfiableError) {
+        throw new RangeNotSatisfiableException();
+      }
+      if (err instanceof StorageObjectNotFoundError) {
+        throw new VideoNotFoundException();
+      }
+      throw err;
+    }
   }
 
   /**
