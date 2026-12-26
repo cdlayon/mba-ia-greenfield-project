@@ -10,5 +10,8 @@ export default registerAs('video', () => ({
     process.env.VIDEO_UPLOAD_URL_EXPIRATION_SECONDS ?? '21600',
     10,
   ),
-  processingAttempts: parseInt(process.env.VIDEO_PROCESSING_ATTEMPTS ?? '3', 10),
+  processingAttempts: parseInt(
+    process.env.VIDEO_PROCESSING_ATTEMPTS ?? '3',
+    10,
+  ),
 }));
