@@ -110,6 +110,35 @@ describe('exportSpec (integration)', () => {
     }
   });
 
+  it('exports every /videos endpoint with the right security requirement', () => {
+    const paths = document.paths as Record<
+      string,
+      Record<string, Record<string, unknown>>
+    >;
+    const authenticated = [
+      { path: '/videos', method: 'post' },
+      { path: '/videos/{id}/upload-completion', method: 'post' },
+    ];
+    const anonymous = [
+      { path: '/videos/{slug}', method: 'get' },
+      { path: '/videos/{slug}/stream', method: 'get' },
+      { path: '/videos/{slug}/download', method: 'get' },
+      { path: '/videos/{slug}/thumbnail', method: 'get' },
+    ];
+
+    for (const { path, method } of authenticated) {
+      const security = paths[path]?.[method]?.security as Array<
+        Record<string, unknown>
+      >;
+      expect(security?.some((req) => 'access-token' in req)).toBe(true);
+    }
+    for (const { path, method } of anonymous) {
+      const operation = paths[path]?.[method];
+      expect(operation).toBeDefined();
+      expect(operation.security).toBeUndefined();
+    }
+  });
+
   it('all auth endpoints have a non-empty summary', () => {
     const paths = document.paths as Record<
       string,
