@@ -10,7 +10,7 @@ More info in the project overview: [docs/project-plan.md](docs/project-plan.md)
 
 This is a monorepo with two main areas:
 
-- `nestjs-project/` — Backend API (NestJS 11, TypeScript, Express) **and the video worker** (same codebase, separate entrypoint `src/worker.ts`). Modules: `auth`, `users`, `channels`, `mail`, `videos` (upload, processing, streaming), `storage` (S3/MinIO), `queue` (BullMQ), plus `common`, `config`, `database`, `swagger`.
+- `nestjs-project/` — Backend API (NestJS 11, TypeScript, Express) **and the video worker** (same codebase, separate entrypoint `nestjs-project/src/worker.ts`). Modules: `auth`, `users`, `channels`, `mail`, `videos` (upload, processing, streaming), `storage` (S3/MinIO), `queue` (BullMQ), plus `common`, `config`, `database`, `swagger`.
 - `docs/` — Project documentation, architecture diagrams, and planning.
 - `next-frontend/` (Next.js) — frontend for Phases 01–02 (auth screens); the video UI is not implemented yet.
 
