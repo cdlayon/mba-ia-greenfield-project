@@ -110,6 +110,7 @@ Phase 03 tests use the real infrastructure, never mocks of it:
 - `src/videos/videos.service.integration-spec.ts` registers BullMQ with a random `prefix`, so the running `video-worker` does not consume its jobs.
 - `test/videos-processing.e2e-spec.ts` drives the full flow and **waits for the real `video-worker` container** to set `ready`/`failed` — it fails with an explicit message if the worker is not running.
 - `cleanAllTables` (`src/test/create-test-data-source.ts`) deletes `videos` first (FK to `channels`).
+- `test/videos-10gb.e2e-spec.ts` is an **opt-in** load test (skipped by default) that uploads exactly 10 GiB through the real flow: `docker compose exec -e RUN_10GB_TEST=1 nestjs-api npm run test:e2e -- test/videos-10gb`. Needs ~11 GB free disk for MinIO; never run two copies at once. MinIO frees deleted data from `/data/.minio.sys/tmp` asynchronously (`docker compose restart minio` reclaims it immediately).
 
 During active development, run only the tests related to the file being changed (`npm test -- path/to/file.spec.ts`). Before declaring a task done, run the full suite — see the global `CLAUDE.md` → "Definition of Done (Technical)".
 
