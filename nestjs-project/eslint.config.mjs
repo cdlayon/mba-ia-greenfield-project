@@ -25,6 +25,19 @@ export default tseslint.config(
     },
   },
   {
+    // Test files: supertest `res.body` and Jest mocks are untyped by design,
+    // and `expect(mock.method)` is the canonical Jest pattern that
+    // `unbound-method` misreports. Production code keeps the full rule set.
+    files: ['**/*.spec.ts', '**/*.integration-spec.ts', 'test/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-unsafe-member-access': 'off',
+      '@typescript-eslint/no-unsafe-assignment': 'off',
+      '@typescript-eslint/no-unsafe-return': 'off',
+      '@typescript-eslint/no-unsafe-call': 'off',
+      '@typescript-eslint/unbound-method': 'off',
+    },
+  },
+  {
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-floating-promises': 'warn',

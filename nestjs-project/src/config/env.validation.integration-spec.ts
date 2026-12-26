@@ -6,6 +6,8 @@ const requiredEnv = {
   DB_NAME: 'db',
   JWT_SECRET: 'secret',
   JWT_REFRESH_SECRET: 'refresh-secret',
+  S3_ACCESS_KEY: 'access',
+  S3_SECRET_KEY: 'secret-key',
 };
 
 const validate = (env: Record<string, string>) =>
@@ -35,5 +37,48 @@ describe('envValidationSchema — SWAGGER_ENABLED', () => {
     const { value, error } = validate({});
     expect(error).toBeUndefined();
     expect(value.SWAGGER_ENABLED).toBe('false');
+  });
+});
+
+describe('envValidationSchema — Phase 03 storage, queue and video keys', () => {
+  it('should apply defaults for storage, queue and video limits', () => {
+    const { value, error } = validate({});
+    expect(error).toBeUndefined();
+    expect(value).toMatchObject({
+      S3_ENDPOINT: 'http://minio:9000',
+      S3_PUBLIC_ENDPOINT: 'http://minio:9000',
+      S3_REGION: 'us-east-1',
+      S3_BUCKET: 'streamtube-videos',
+      REDIS_HOST: 'redis',
+      REDIS_PORT: 6379,
+      VIDEO_MAX_SIZE_BYTES: 10737418240,
+      VIDEO_UPLOAD_PART_SIZE_BYTES: 104857600,
+      VIDEO_UPLOAD_URL_EXPIRATION_SECONDS: 21600,
+      VIDEO_PROCESSING_ATTEMPTS: 3,
+    });
+  });
+
+  it('should reject a missing S3_ACCESS_KEY', () => {
+    const { error } = envValidationSchema.validate(
+      { ...requiredEnv, S3_ACCESS_KEY: undefined },
+      { allowUnknown: true, abortEarly: false },
+    );
+    expect(error).toBeDefined();
+    expect(error!.message).toContain('S3_ACCESS_KEY');
+  });
+
+  it('should reject a missing S3_SECRET_KEY', () => {
+    const { error } = envValidationSchema.validate(
+      { ...requiredEnv, S3_SECRET_KEY: undefined },
+      { allowUnknown: true, abortEarly: false },
+    );
+    expect(error).toBeDefined();
+    expect(error!.message).toContain('S3_SECRET_KEY');
+  });
+
+  it('should reject an upload part size below the S3 minimum of 5 MiB', () => {
+    const { error } = validate({ VIDEO_UPLOAD_PART_SIZE_BYTES: '1048576' });
+    expect(error).toBeDefined();
+    expect(error!.message).toContain('VIDEO_UPLOAD_PART_SIZE_BYTES');
   });
 });
