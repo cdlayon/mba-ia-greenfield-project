@@ -10,9 +10,9 @@ More info in the project overview: [docs/project-plan.md](docs/project-plan.md)
 
 This is a monorepo with two main areas:
 
-- `nestjs-project/` — Backend API (NestJS 11, TypeScript, Express). Contains modules for users, channels, videos, comments, etc.
+- `nestjs-project/` — Backend API (NestJS 11, TypeScript, Express) **and the video worker** (same codebase, separate entrypoint `src/worker.ts`). Modules: `auth`, `users`, `channels`, `mail`, `videos` (upload, processing, streaming), `storage` (S3/MinIO), `queue` (BullMQ), plus `common`, `config`, `database`, `swagger`.
 - `docs/` — Project documentation, architecture diagrams, and planning.
-- `next-frontend/` (Next.js) — not yet initialized
+- `next-frontend/` (Next.js) — frontend for Phases 01–02 (auth screens); the video UI is not implemented yet.
 
 ## Architecture (C4 Container Diagram)
 
@@ -20,11 +20,22 @@ See `docs/diagrams/software-arch.mermaid` for the full diagram. Key containers:
 
 - **Frontend** (Next.js) → calls API via REST, streams from Object Storage
 - **API** (Nest.js) → business rules, auth, reads/writes DB, uploads to storage, publishes jobs to queue, sends emails
-- **Video Worker** (FFmpeg) → consumes jobs from queue, processes videos, updates DB and storage
+- **Video Worker** (FFmpeg) → consumes jobs from queue, processes videos, updates DB and storage — Compose service `video-worker`, entrypoint `nestjs-project/src/worker.ts`
 - **Database** (PostgreSQL) → users, channels, videos, comments, likes
-- **Object Storage** (S3/MinIO) → video files and thumbnails
-- **Message Queue** (TBD) → video processing job queue
+- **Object Storage** (S3/MinIO) → video files and thumbnails — Compose service `minio`, private bucket `streamtube-videos`
+- **Message Queue** (BullMQ on Redis) → video processing job queue `video-processing` — Compose service `redis` (decided in `docs/decisions/technical-decisions-phase-03-videos.md`, TD-01)
 - **Email Service** (SMTP) → account confirmation and password recovery
+
+### Video upload and processing (Phase 03)
+
+Plan and decisions: `docs/phases/phase-03-videos/phase-03-videos.md`, `docs/decisions/technical-decisions-phase-03-videos.md`.
+
+1. `POST /videos` (authenticated) pre-registers the video as `draft` with a unique 11-char slug and returns presigned S3 multipart part URLs. **Video bytes never pass through the API** — the client PUTs the parts (up to 10 GiB, 100 MiB parts) directly to object storage.
+2. `POST /videos/:id/upload-completion` (owner only) completes the multipart upload, sets `processing` and enqueues the `process-video` BullMQ job in the same transaction.
+3. The `video-worker` container runs ffprobe/ffmpeg over a presigned GET URL, stores `videos/{id}/thumbnail.jpg`, saves duration + metadata and sets `ready`; permanent errors or the last of 3 attempts set `failed` with `processing_error`.
+4. Public endpoints by slug: `GET /videos/:slug`, `GET /videos/:slug/stream` (HTTP Range → `206 Partial Content`), `GET /videos/:slug/download` (attachment), `GET /videos/:slug/thumbnail`.
+
+Status lifecycle stored in `videos.status`: `draft → processing → ready | failed`.
 
 ## Docker Networking
 

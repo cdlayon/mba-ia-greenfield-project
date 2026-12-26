@@ -127,6 +127,7 @@ _Research sources:_ installed manifest `nestjs-project/package.json` (NestJS `^1
 
 **Revisions:**
 - 2026-12-26 — (plan-resolve, AMB-2) `S3_PUBLIC_ENDPOINT` defaults to `http://minio:9000` (Compose service name, per `CLAUDE.md` networking rule) so presigned URLs work for in-network clients (tests, worker). Host-side clients in dev resolve `minio` to the published port (e.g., `curl --resolve minio:9000:127.0.0.1`); production sets the public S3/CDN host. MinIO credentials: `S3_ACCESS_KEY`/`S3_SECRET_KEY` mirror `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` in `compose.yaml` (dev only).
+- 2026-12-26 — (implement, SI-03.2) MinIO image: `minio/minio` is no longer published on Docker Hub (pull denied) and `quay.io/minio/minio` was unavailable; Compose uses `cgr.dev/chainguard/minio:latest` (MinIO server RELEASE.2026-12-21, same S3 API). Healthcheck uses bash `/dev/tcp` against `/minio/health/live` because the image has no curl/grep. Decision (S3-compatible, private bucket, key layout) unchanged.
 - 2026-12-26 — (plan-resolve, MD-1) Abandoned multipart uploads: the video stays `draft` and the incomplete upload is left to the storage lifecycle policy (`AbortIncompleteMultipartUpload`, configured per environment). No cleanup endpoint/job in this phase — draft management belongs to Fase 04 ("Fluxo de rascunho → publicação").
 
 ---

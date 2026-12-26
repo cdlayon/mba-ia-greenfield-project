@@ -471,19 +471,19 @@ Linearized implementation order: SI-03.1 → SI-03.2 → SI-03.3, SI-03.4 (paral
 
 ## Deliverables
 
-- [ ] Baseline Definition of Done restored (lint, self-exiting test run, DB-independent migration spec)
-- [ ] MinIO (object storage), Redis (queue broker) and `video-worker` (FFmpeg) services start with `docker compose up -d`
-- [ ] `storage`, `queue` and `video` config namespaces validated by Joi; `.env.example` updated
-- [ ] `StorageService` with private bucket, per-video key layout, presigned multipart and ranged reads
-- [ ] `videos` table (migration `CreateVideos`) linked to `channels`, status enum `draft/processing/ready/failed`
-- [ ] Upload up to 10 GiB directly to storage via presigned multipart URLs — no video bytes through the API
-- [ ] Video pre-registered as `draft` with a unique 11-char slug when the upload starts
-- [ ] Upload completion enqueues `process-video` atomically with the `draft → processing` transition
-- [ ] Worker extracts duration + metadata (ffprobe) and generates a thumbnail (ffmpeg), sets `ready`; permanent/last-attempt failures set `failed` with reason
-- [ ] Public read endpoint with unique URL; streaming with `206 Partial Content`; download as attachment; thumbnail
-- [ ] `openapi.json` regenerated with `/videos` endpoints
-- [ ] `CLAUDE.md` (root and `nestjs-project/`) updated with videos, queue/worker and storage
-- [ ] All SI tests pass (`docker compose exec nestjs-api npm test -- --runInBand`)
-- [ ] E2E tests pass (`docker compose exec nestjs-api npm run test:e2e`)
-- [ ] Type check passes (`docker compose exec nestjs-api npx tsc --noEmit`)
-- [ ] Lint passes (`docker compose exec nestjs-api npm run lint`)
+- [x] Baseline Definition of Done restored (lint, self-exiting test run, DB-independent migration spec)
+- [x] MinIO (object storage), Redis (queue broker) and `video-worker` (FFmpeg) services start with `docker compose up -d`
+- [x] `storage`, `queue` and `video` config namespaces validated by Joi; `.env.example` updated
+- [x] `StorageService` with private bucket, per-video key layout, presigned multipart and ranged reads
+- [x] `videos` table (migration `CreateVideos`) linked to `channels`, status enum `draft/processing/ready/failed`
+- [x] Upload up to 10 GiB directly to storage via presigned multipart URLs — no video bytes through the API
+- [x] Video pre-registered as `draft` with a unique 11-char slug when the upload starts
+- [x] Upload completion enqueues `process-video` atomically with the `draft → processing` transition
+- [x] Worker extracts duration + metadata (ffprobe) and generates a thumbnail (ffmpeg), sets `ready`; permanent/last-attempt failures set `failed` with reason
+- [x] Public read endpoint with unique URL; streaming with `206 Partial Content`; download as attachment; thumbnail
+- [x] `openapi.json` regenerated with `/videos` endpoints
+- [x] `CLAUDE.md` (root and `nestjs-project/`) updated with videos, queue/worker and storage
+- [x] All SI tests pass (`docker compose exec nestjs-api npm test -- --runInBand`)
+- [x] E2E tests pass (`docker compose exec nestjs-api npm run test:e2e`)
+- [x] Type check passes (`docker compose exec nestjs-api npx tsc --noEmit`)
+- [x] Lint passes (`docker compose exec nestjs-api npm run lint`)

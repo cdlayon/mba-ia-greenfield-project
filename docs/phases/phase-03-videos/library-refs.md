@@ -36,6 +36,8 @@ Version compatibility check (2026-12-26):
 | `bullmq` | `^5.81.6` | Latest 5.x; 6.x is a new major released after the Nest 11 line — staying on 5 avoids an unverified major. |
 | `@aws-sdk/client-s3` / `@aws-sdk/s3-request-presigner` | `^3.x` (same minor for both) | Modular AWS SDK v3; both packages must share the same version. |
 
+Installed versions after `npm install` (SI-03.2, `package-lock.json`): `@nestjs/bullmq@11.0.5`, `bullmq@5.81.6`, `@aws-sdk/client-s3@3.1197.0`, `@aws-sdk/s3-request-presigner@3.1197.0`. System: `ffmpeg`/`ffprobe` 5.1.9 (Debian bookworm, `Dockerfile.dev`). Infra images: `cgr.dev/chainguard/minio:latest` (MinIO RELEASE.2026-12-21 — `minio/minio` is no longer pullable from Docker Hub), `redis:7-alpine`.
+
 ## @nestjs/bullmq + bullmq
 
 ### Root connection and queue registration
